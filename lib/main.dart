@@ -182,7 +182,10 @@ class _JellyfinAppState extends State<JellyfinApp> with WidgetsBindingObserver {
   }
 
   void _reloadAppData() {
-    setState(() => _appData = checkAppData());
+    // Block body on purpose: an arrow would return the Future to setState.
+    setState(() {
+      _appData = checkAppData();
+    });
   }
 
   Future<void> _checkAdPreference() async {

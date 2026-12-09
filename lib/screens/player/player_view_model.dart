@@ -15,6 +15,7 @@ import '../../services/jellyfin_api.dart';
 import '../../services/playback_sync_service.dart';
 import '../../services/storage_service.dart';
 import '../../utils/jellyfin_auth.dart';
+import 'audio_fallback.dart';
 import 'offline_episodes.dart';
 import 'player_tls.dart';
 
@@ -50,6 +51,7 @@ class PlayerViewModel extends ChangeNotifier {
   int? selectedSubtitleIndex;
   bool _isChangingEpisode = false;
 
+  String? _sourceVideoCodec;
   List<dynamic> jellyfinAudioStreams = [];
   List<dynamic> jellyfinSubtitleStreams = [];
   Map<String, dynamic>? itemData;
@@ -82,11 +84,22 @@ class PlayerViewModel extends ChangeNotifier {
     ).join();
   }
 
-  String get _playMethod => selectedWidth == null ? 'DirectPlay' : 'Transcode';
+  // === Dźwięk, którego urządzenie nie umie dekodować (np. TrueHD) ===
+  // Wspólne dla kolejnych odcinków, żeby nie powtarzać nieudanej próby.
+  static final Set<String> _unsupportedAudioCodecs = {};
+  // Serwer przekodowuje wtedy sam dźwięk, a obraz kopiuje bez zmian.
+  bool _transcodeAudio = false;
+
+  bool get _isTranscoding => selectedWidth != null || _transcodeAudio;
+
+  String get _playMethod => _isTranscoding ? 'Transcode' : 'DirectPlay';
 
   // === Stan Wewnętrzny Logiki ===
   Timer? _progressTimer;
   Duration? _pendingSeek;
+  // Rośnie przy każdym ponownym otwarciu strumienia; unieważnia opóźnione
+  // operacje zaplanowane dla poprzedniego.
+  int _openGeneration = 0;
   bool _firstLoadDone = false;
   bool _hasPerformedInitialSeek = false;
   bool _isDisposed = false;
@@ -143,6 +156,7 @@ class PlayerViewModel extends ChangeNotifier {
       };
 
       await _fetchJellyfinStreamData();
+      _choosePlayableAudio();
       await _loadSkipSettings();
       unawaited(_loadSegments());
       if (!isOffline) _deviceId = await StorageService().getDeviceId();
@@ -226,7 +240,7 @@ class PlayerViewModel extends ChangeNotifier {
 
   void _setupPlayerListeners() {
     player.stream.tracks.listen((tracks) {
-      if (selectedWidth != null && currentExternalSubtitlePath != null) {
+      if (_isTranscoding && currentExternalSubtitlePath != null) {
         final currentId = player.state.track.subtitle.id;
         if (!currentId.contains('.srt')) {
           player.setSubtitleTrack(
@@ -240,34 +254,38 @@ class PlayerViewModel extends ChangeNotifier {
       if (duration.inSeconds > 0 && !_firstLoadDone) {
         _firstLoadDone = true;
 
+        final generation = _openGeneration;
+        bool isStale() => _isDisposed || generation != _openGeneration;
+
         // Daj odtwarzaczowi "odetchnąć" po otwarciu strumienia
         await Future.delayed(const Duration(milliseconds: 200));
+        if (isStale()) return;
 
-        if (!_isDisposed) {
-          _applyInitialTracks();
+        _applyInitialTracks();
 
-          // Seek do startPositionMs TYLKO RAZ (gwarantowana flaga)
-          if (!_hasPerformedInitialSeek &&
-              startPositionMs != null &&
-              startPositionMs! > 0) {
-            _hasPerformedInitialSeek = true;
-            // Pause -> delay -> seek -> delay -> play dla stabilności
-            await player.pause();
-            await Future.delayed(const Duration(milliseconds: 100));
-            await player.seek(Duration(milliseconds: startPositionMs!));
-            await Future.delayed(const Duration(milliseconds: 100));
-            await player.play();
-          }
+        // Pozycja sprzed ponownego otwarcia, a przy pierwszym otwarciu
+        // startPositionMs (tylko raz).
+        final target = _pendingSeek ?? _initialSeek;
+        if (target == null) return;
+        // Seek do zera w HLS gubi pierwsze sekundy, a strumień i tak zaczyna
+        // się od początku.
+        if (target < const Duration(seconds: 2)) {
+          _pendingSeek = null;
+          _hasPerformedInitialSeek = true;
+          isLoading = false;
+          notifyListeners();
+          return;
         }
-      } else if (_pendingSeek != null && _firstLoadDone) {
-        // Zmiana jakości - seek na zapisaną pozycję
-        final targetTime = _pendingSeek!;
-        _pendingSeek = null;
+        // Pause -> delay -> seek -> delay -> play dla stabilności
         await player.pause();
         await Future.delayed(const Duration(milliseconds: 100));
-        await player.seek(targetTime);
-        await Future.delayed(const Duration(milliseconds: 300));
-        _applyInitialTracks();
+        if (isStale()) return;
+        await player.seek(target);
+        if (isStale()) return;
+        _pendingSeek = null;
+        _hasPerformedInitialSeek = true;
+        await Future.delayed(const Duration(milliseconds: 100));
+        if (isStale()) return;
         await player.play();
       }
     });
@@ -280,13 +298,14 @@ class PlayerViewModel extends ChangeNotifier {
 
     player.stream.error.listen((event) {
       if (!_isDisposed) {
+        debugPrint("Player Error: $event");
+        if (_handleUnsupportedAudio(event)) return;
         // Ignoruj błędy TCP - to przejściowe błędy połączeń
         if (!event.toString().contains('tcp:') &&
             !event.toString().contains('ffurl_read') &&
             !isLoading) {
           _setError("Wystapił błąd odtwarzania.");
         }
-        debugPrint("Player Error: $event");
       }
     });
 
@@ -306,9 +325,7 @@ class PlayerViewModel extends ChangeNotifier {
   Future<void> changeOnlineQuality(int? width, int? bitrate) async {
     if (selectedWidth == width) return;
 
-    _pendingSeek = player.state.position;
-
-    if (width != null && selectedWidth == null) {
+    if (width != null && !_isTranscoding) {
       selectedAudioIndex =
           _getTrueJellyfinIndexAudio(
             player.state.track.audio,
@@ -325,6 +342,20 @@ class PlayerViewModel extends ChangeNotifier {
 
     selectedWidth = width;
     selectedBitrate = bitrate;
+    _choosePlayableAudio();
+    await _reopenStream();
+  }
+
+  Duration? get _initialSeek =>
+      !_hasPerformedInitialSeek && (startPositionMs ?? 0) > 0
+      ? Duration(milliseconds: startPositionMs!)
+      : null;
+
+  /// Otwiera strumień od nowa z bieżącymi ustawieniami i wraca do tej samej
+  /// pozycji.
+  Future<void> _reopenStream() async {
+    _openGeneration++;
+    _pendingSeek ??= _initialSeek ?? player.state.position;
     isLoading = true;
     _firstLoadDone =
         false; // Reset, aby duration listener obsłużył _pendingSeek
@@ -388,13 +419,83 @@ class PlayerViewModel extends ChangeNotifier {
       player.setAudioTrack(track);
     } else {
       selectedAudioIndex = track as int;
-      if (selectedWidth == null) {
-        _applyOriginalAudio();
+      final wasTranscoding = _isTranscoding;
+      _choosePlayableAudio();
+      if (wasTranscoding || _isTranscoding) {
+        unawaited(_reopenStream());
       } else {
-        changeOnlineQuality(selectedWidth, selectedBitrate);
+        _applyOriginalAudio();
       }
     }
     notifyListeners();
+  }
+
+  /// Gdy urządzenie nie obsługuje wybranej ścieżki, bierze inną w tym samym
+  /// języku, a jeśli jej nie ma, włącza przekodowanie dźwięku na serwerze.
+  void _choosePlayableAudio() {
+    _transcodeAudio = false;
+    // Przy obniżonej jakości serwer i tak wysyła AAC.
+    if (isOffline || selectedWidth != null) return;
+    if (!isAudioUnsupported(
+      jellyfinAudioStreams,
+      selectedAudioIndex,
+      _unsupportedAudioCodecs,
+    )) {
+      return;
+    }
+    final alternative = playableAudioAlternative(
+      jellyfinAudioStreams,
+      selectedAudioIndex,
+      _unsupportedAudioCodecs,
+    );
+    if (alternative != null) {
+      selectedAudioIndex = alternative;
+    } else {
+      _transcodeAudio = true;
+    }
+  }
+
+  /// Reaguje na brak dekodera dźwięku. Zwraca false, gdy [message] dotyczy
+  /// czego innego albo nic nie da się zrobić.
+  bool _handleUnsupportedAudio(String message) {
+    final codec = failedDecoderCodec(message);
+    if (codec == null) return false;
+
+    if (isOffline) {
+      final tracks = player.state.tracks.audio
+          .where((t) => t.id != 'no' && t.id != 'auto')
+          .toList();
+      if (!tracks.any((t) => t.codec?.toLowerCase() == codec)) return false;
+      _unsupportedAudioCodecs.add(codec);
+      final playable = tracks
+          .where(
+            (t) => !_unsupportedAudioCodecs.contains(t.codec?.toLowerCase()),
+          )
+          .firstOrNull;
+      if (playable == null) return false;
+      player.setAudioTrack(playable);
+      notifyListeners();
+      return true;
+    }
+
+    if (!jellyfinAudioStreams.any(
+      (s) => (s['Codec'] as String?)?.toLowerCase() == codec,
+    )) {
+      return false;
+    }
+    _unsupportedAudioCodecs.add(codec);
+    // Spóźniony błąd poprzedniego strumienia; nowy gra już z AAC.
+    if (_isTranscoding) return true;
+
+    final previousIndex = selectedAudioIndex;
+    _choosePlayableAudio();
+    if (_transcodeAudio) {
+      unawaited(_reopenStream());
+    } else if (selectedAudioIndex != previousIndex) {
+      _applyOriginalAudio();
+      notifyListeners();
+    }
+    return true;
   }
 
   Future<void> setSubtitleTrack(
@@ -410,7 +511,7 @@ class PlayerViewModel extends ChangeNotifier {
       player.setSubtitleTrack(track);
     } else {
       selectedSubtitleIndex = track as int?;
-      if (selectedWidth == null) {
+      if (!_isTranscoding) {
         _applyOriginalSubtitles();
       } else {
         await _applyExternalSubtitles();
@@ -442,6 +543,9 @@ class PlayerViewModel extends ChangeNotifier {
         if (sources != null && sources.isNotEmpty) {
           final streams = sources[0]['MediaStreams'] as List?;
           if (streams != null) {
+            _sourceVideoCodec =
+                streams.where((s) => s['Type'] == 'Video').firstOrNull?['Codec']
+                    as String?;
             jellyfinAudioStreams = streams
                 .where((s) => s['Type'] == 'Audio')
                 .toList();
@@ -505,6 +609,33 @@ class PlayerViewModel extends ChangeNotifier {
       ).replace(queryParameters: query).toString();
     }
 
+    if (_transcodeAudio && baseUrl != null) {
+      // Kodek źródła na pierwszym miejscu i brak limitów rozdzielczości oraz
+      // bitrate pozwalają serwerowi skopiować obraz bez przekodowania.
+      return Uri.parse('$baseUrl/Videos/$itemId/master.m3u8')
+          .replace(
+            queryParameters: {
+              'MediaSourceId': itemId,
+              // Tylko HEVC i H.264 da się skopiować do segmentów ts.
+              'VideoCodec': _sourceVideoCodec?.toLowerCase() == 'hevc'
+                  ? 'hevc,h264'
+                  : 'h264',
+              'AudioCodec': 'aac',
+              'AudioBitrate': '384000',
+              'TranscodingMaxAudioChannels': '6',
+              // mpv po przewinięciu segmentów mp4 z Jellyfina przestaje grać.
+              'SegmentContainer': 'ts',
+              'MinSegments': '1',
+              'AllowVideoStreamCopy': 'true',
+              'AllowAudioStreamCopy': 'false',
+              'AudioStreamIndex': '$selectedAudioIndex',
+              'PlaySessionId': _playSessionId,
+              'DeviceId': ?_deviceId,
+            },
+          )
+          .toString();
+    }
+
     final uri = Uri.parse(url);
     final query = Map<String, String>.from(uri.queryParameters);
     query.remove('api_key');
@@ -565,7 +696,7 @@ class PlayerViewModel extends ChangeNotifier {
   }
 
   void _applyInitialTracks() async {
-    if (selectedWidth == null) {
+    if (!_isTranscoding) {
       _applyOriginalAudio();
       _applyOriginalSubtitles();
       if (isOffline && currentExternalSubtitlePath != null) {
