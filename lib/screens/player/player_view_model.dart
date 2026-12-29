@@ -11,7 +11,9 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../main.dart'; // globalny audioHandler
 import '../../models/media_segment.dart';
+import '../../utils/download_file_name.dart';
 import '../../services/jellyfin_api.dart';
+import '../../services/pending_playback_changes.dart';
 import '../../services/playback_sync_service.dart';
 import '../../services/storage_service.dart';
 import '../../utils/jellyfin_auth.dart';
@@ -787,7 +789,34 @@ class PlayerViewModel extends ChangeNotifier {
     });
   }
 
-  Future<void> _recordOfflineProgress({required bool stopped}) async {
+  // Końcowa pozycja jest już zapisana. Po player.stop() odtwarzacz podaje
+  // pozycję 0, a zapisanie jej skasowałoby postęp i oznaczenie „obejrzane”.
+  bool _finalProgressReported = false;
+
+  /// Zapisuje końcową pozycję; wywołuj przed player.stop() i dispose.
+  /// [finished] oznacza odcinek jako obejrzany mimo pominięcia napisów.
+  Future<void> _reportFinalProgress({bool finished = false}) async {
+    if (_finalProgressReported) return;
+    _finalProgressReported = true;
+    _progressTimer?.cancel();
+    final duration = player.state.duration;
+    if (isOffline) {
+      await _recordOfflineProgress(stopped: true, finished: finished);
+    } else {
+      _reportSessionStopped(
+        position: finished && duration > Duration.zero
+            ? duration
+            : _initialSeek ?? player.state.position,
+      );
+    }
+  }
+
+  Future<void> _recordOfflineProgress({
+    required bool stopped,
+    bool finished = false,
+  }) async {
+    // Zanim odtwarzacz wróci do zapisanej minuty, jego pozycja to 0.
+    if (!finished && _initialSeek != null) return;
     final currentId = itemId.isNotEmpty ? itemId : _offlineCurrentItemId();
     if (currentId.isEmpty) return;
     await PlaybackSyncService.instance.record(
@@ -796,6 +825,7 @@ class PlayerViewModel extends ChangeNotifier {
       position: player.state.position,
       duration: player.state.duration,
       stopped: stopped,
+      finished: finished,
     );
   }
 
@@ -819,10 +849,13 @@ class PlayerViewModel extends ChangeNotifier {
       _currentEpisodeIndex + 1 < (_episodeItems?.length ?? 0);
   bool get hasPreviousEpisode => _episodesLoaded && _currentEpisodeIndex > 0;
 
-  /// Publiczna metoda: pomiń do następnego odcinka
-  Future<void> skipToNext() async {
+  /// Publiczna metoda: pomiń do następnego odcinka. [finished] oznacza, że
+  /// bieżący został obejrzany do końca (albo do napisów końcowych).
+  Future<void> skipToNext({bool finished = false}) async {
     if (_isChangingEpisode || !hasNextEpisode) return;
     _isChangingEpisode = true; // Zabezpieczenie panelu PiP!
+    await _reportFinalProgress(finished: finished);
+    if (_isDisposed) return;
     final nextItem = _episodeItems![_currentEpisodeIndex + 1];
     final nextUrl = isOffline
         ? (_resolveOfflineUrlForEpisode(nextItem) ?? '')
@@ -844,6 +877,8 @@ class PlayerViewModel extends ChangeNotifier {
   Future<void> skipToPrevious() async {
     if (_isChangingEpisode || !hasPreviousEpisode) return;
     _isChangingEpisode = true; // Zabezpieczenie panelu PiP!
+    await _reportFinalProgress();
+    if (_isDisposed) return;
     final prevItem = _episodeItems![_currentEpisodeIndex - 1];
     final prevUrl = isOffline
         ? (_resolveOfflineUrlForEpisode(prevItem) ?? '')
@@ -879,13 +914,14 @@ class PlayerViewModel extends ChangeNotifier {
       }
 
       final candidates = videoFiles.map((f) {
-        Map<String, dynamic> metadata = {};
+        var metadata = metadataFromFileName(f.path);
         final metadataFile = File('${f.path}.json');
         if (metadataFile.existsSync()) {
           try {
-            metadata = Map<String, dynamic>.from(
-              jsonDecode(metadataFile.readAsStringSync()) as Map,
-            );
+            metadata = {
+              ...metadata,
+              ...jsonDecode(metadataFile.readAsStringSync()) as Map,
+            };
           } catch (_) {}
         }
         return OfflineEpisodeFile(path: f.path, metadata: metadata);
@@ -920,8 +956,13 @@ class PlayerViewModel extends ChangeNotifier {
     if (_isHandlingCompletion || _isChangingEpisode) return;
     _isHandlingCompletion = true;
 
+    // Zerwany strumień też kończy odtwarzanie, więc liczy się pozycja.
+    final finished = isPlaybackFinished(
+      player.state.position,
+      player.state.duration,
+    );
     if (isOffline) {
-      await _recordOfflineProgress(stopped: true);
+      await _recordOfflineProgress(stopped: true, finished: finished);
     }
 
     final autoPlay = await StorageService().getSetting(
@@ -934,9 +975,9 @@ class PlayerViewModel extends ChangeNotifier {
     }
 
     if (isOffline) {
-      await _playNextOffline();
+      await _playNextOffline(finished: finished);
     } else {
-      await _playNextOnline();
+      await _playNextOnline(finished: finished);
     }
 
     if (!_isChangingEpisode) {
@@ -944,19 +985,19 @@ class PlayerViewModel extends ChangeNotifier {
     }
   }
 
-  Future<void> _playNextOffline() async {
+  Future<void> _playNextOffline({required bool finished}) async {
     if (!_episodesLoaded) {
       _loadOfflineEpisodes();
     }
     if (hasNextEpisode) {
-      await skipToNext();
+      await skipToNext(finished: finished);
     }
   }
 
-  Future<void> _playNextOnline() async {
+  Future<void> _playNextOnline({required bool finished}) async {
     await _ensureEpisodesLoaded();
     if (hasNextEpisode) {
-      await skipToNext();
+      await skipToNext(finished: finished);
     }
   }
 
@@ -1204,7 +1245,7 @@ class PlayerViewModel extends ChangeNotifier {
         reachesEnd &&
         hasNextEpisode &&
         allowNextEpisode) {
-      await skipToNext();
+      await skipToNext(finished: true);
       return;
     }
     var end = target.end;
@@ -1228,11 +1269,7 @@ class PlayerViewModel extends ChangeNotifier {
     _positionSubscription?.cancel();
     final ownsAudioSession = audioHandler.isAttachedTo(player);
 
-    if (!isOffline && baseUrl != null) {
-      _reportSessionStopped(position: player.state.position);
-    } else if (isOffline) {
-      unawaited(_recordOfflineProgress(stopped: true));
-    }
+    unawaited(_reportFinalProgress());
 
     // UBIJAMY sesję tylko wtedy, gdy UŻYTKOWNIK WYCHODZI Z ODTWARZACZA
     // Nie ubijamy, jeśli po prostu zmienił odcinek

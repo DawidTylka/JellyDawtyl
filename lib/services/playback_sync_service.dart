@@ -125,36 +125,67 @@ class PlaybackSyncService {
     unawaited(refreshDownloadedUserData(force: true));
   }
 
+  Future<void> _recordQueue = Future<void>.value();
+
+  /// Saves the position locally and queues it for Jellyfin. Calls are handled
+  /// one by one, so a periodic report cannot overwrite the final one.
+  ///
+  /// [finished] marks the item as watched whatever the exact position is, for
+  /// example when the credits were skipped.
   Future<void> record({
     required String itemId,
     required String filePath,
     required Duration position,
     required Duration duration,
     required bool stopped,
+    bool finished = false,
+  }) {
+    return _recordQueue = _recordQueue
+        .then(
+          (_) => _record(
+            itemId: itemId,
+            filePath: filePath,
+            position: position,
+            duration: duration,
+            stopped: stopped,
+            finished: finished,
+          ),
+        )
+        .catchError((Object error) {
+          debugPrint('Nie udało się zapisać postępu: $error');
+        });
+  }
+
+  Future<void> _record({
+    required String itemId,
+    required String filePath,
+    required Duration position,
+    required Duration duration,
+    required bool stopped,
+    required bool finished,
   }) async {
-    if (itemId.isEmpty) return;
-    final positionMs = position.inMilliseconds.clamp(0, 1 << 62);
-    final durationMs = duration.inMilliseconds.clamp(0, 1 << 62);
-    final played = durationMs > 0 && positionMs >= durationMs * 0.95;
+    // Without a duration nothing was played; saving it would erase progress.
+    if (itemId.isEmpty || duration <= Duration.zero) return;
+    final durationMs = duration.inMilliseconds;
+    final positionMs = finished
+        ? durationMs
+        : position.inMilliseconds.clamp(0, durationMs);
+    final played = finished || isPlaybackFinished(position, duration);
 
     // Make offline playback visible immediately, even without a network.
     try {
-      final file = File('$filePath.json');
-      if (await file.exists()) {
-        final data = jsonDecode(await file.readAsString());
-        if (data is Map<String, dynamic>) {
-          final userData = Map<String, dynamic>.from(
-            data['UserData'] as Map? ?? {},
-          );
-          userData['PlaybackPositionTicks'] = positionMs * 10000;
-          userData['Played'] = played;
-          data['UserData'] = userData;
-          await file.writeAsString(
-            const JsonEncoder.withIndent('  ').convert(data),
-          );
-          downloadedMetadataRevision.value++;
-        }
-      }
+      await DownloadService().updateSidecar(filePath, (data) {
+        if (data == null) return null;
+        return {
+          ...data,
+          'UserData': {
+            ...?(data['UserData'] as Map?)?.cast<String, dynamic>(),
+            'PlaybackPositionTicks': positionMs * 10000,
+            'Played': played,
+          },
+        };
+      });
+      downloadedMetadataRevision.value++;
     } catch (error) {
       debugPrint('Nie udało się zapisać lokalnego postępu: $error');
     }
@@ -207,6 +238,7 @@ class PlaybackSyncService {
       return;
     }
     if (credentials == null) return;
+    unawaited(DownloadService().repairMissingMetadata(credentials));
     final filesByItemId = await _scanDownloadedMetadataFiles();
     _downloadedMetadataFiles = filesByItemId;
     final itemIds = filesByItemId.keys.toList();
@@ -291,23 +323,22 @@ class PlaybackSyncService {
     };
     for (final file in sidecars) {
       try {
-        final data = jsonDecode(await file.readAsString());
-        if (data is! Map<String, dynamic>) continue;
-        final userData = Map<String, dynamic>.from(
-          data['UserData'] as Map? ?? {},
-        );
-        var fileChanged = false;
-        for (final field in syncFields) {
-          if (!remoteUserData.containsKey(field)) continue;
-          if (userData[field] != remoteUserData[field]) fileChanged = true;
-          userData[field] = remoteUserData[field];
-        }
-        if (!fileChanged) continue;
-        data['UserData'] = userData;
-        await file.writeAsString(
-          const JsonEncoder.withIndent('  ').convert(data),
-        );
-        changed = true;
+        final videoPath = file.path.substring(0, file.path.length - 5);
+        await DownloadService().updateSidecar(videoPath, (data) {
+          if (data == null) return null;
+          final userData = Map<String, dynamic>.from(
+            data['UserData'] as Map? ?? {},
+          );
+          var fileChanged = false;
+          for (final field in syncFields) {
+            if (!remoteUserData.containsKey(field)) continue;
+            if (userData[field] != remoteUserData[field]) fileChanged = true;
+            userData[field] = remoteUserData[field];
+          }
+          if (!fileChanged) return null;
+          changed = true;
+          return {...data, 'UserData': userData};
+        });
       } catch (error) {
         debugPrint('Nie udało się zaktualizować ${file.path}: $error');
       }

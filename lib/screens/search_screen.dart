@@ -5,11 +5,13 @@ import 'package:flutter/material.dart';
 import '../l10n/app_localizations.dart';
 import '../models/movie.dart';
 import '../services/jellyfin_api.dart';
+import '../services/jellyser_api.dart';
 import '../widgets/item_artwork.dart';
 import '../widgets/media_grid_card.dart';
 import '../widgets/message_view.dart';
 import '../widgets/responsive_grid_layout.dart';
 import 'item_navigation.dart';
+import 'jellyser_screen.dart';
 
 /// Search across all libraries. Before this the only search was inside one
 /// library's "show all" list.
@@ -43,6 +45,15 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _loading = false;
   bool _failed = false;
   int _requestId = 0;
+  JellyserConfig? _jellyser;
+
+  @override
+  void initState() {
+    super.initState();
+    JellyserApi().config(widget.baseUrl, widget.token).then((config) {
+      if (mounted) setState(() => _jellyser = config);
+    });
+  }
 
   @override
   void dispose() {
@@ -114,6 +125,7 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final jellyser = _jellyser;
     Widget body;
     if (_loading && _results.isEmpty) {
       body = const Center(child: CircularProgressIndicator());
@@ -204,7 +216,33 @@ class _SearchScreenState extends State<SearchScreen> {
               )
             : null,
       ),
-      body: body,
+      // Part of the body, so the keyboard does not cover the last row.
+      body: Column(
+        children: [
+          Expanded(child: body),
+          if (jellyser != null && _query.length >= 2)
+            SafeArea(
+              top: false,
+              child: ListTile(
+                leading: const Icon(Icons.travel_explore),
+                title: Text(l10n.jellyserSearchMore(jellyser.label)),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => JellyserScreen(
+                      baseUrl: widget.baseUrl,
+                      token: widget.token,
+                      userId: widget.userId,
+                      config: jellyser,
+                      initialQuery: _query,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

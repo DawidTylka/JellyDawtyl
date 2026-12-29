@@ -293,6 +293,7 @@ class _SeriesDetailsScreenState extends State<SeriesDetailsScreen> {
                     details: _seriesDetails,
                     baseUrl: widget.baseUrl,
                     token: widget.token,
+                    userId: widget.userId,
                     nextEpisode: nextEpisode,
                     onPlayNext: nextEpisode == null
                         ? null

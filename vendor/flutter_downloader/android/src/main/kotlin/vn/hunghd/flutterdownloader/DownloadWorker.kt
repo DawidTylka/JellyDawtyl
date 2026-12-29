@@ -37,9 +37,13 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.UnsupportedEncodingException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLDecoder
+import java.net.UnknownHostException
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.ArrayDeque
@@ -66,6 +70,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
     private var debug = false
     private var lastProgress = 0
     private var primaryId = 0
+
+    /** Task being transferred; not the ID of this work, see [DownloadQueue]. */
+    private var taskId = ""
     private var msgStarted: String? = null
     private var msgInProgress: String? = null
     private var msgCanceled: String? = null
@@ -138,28 +145,58 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
             if (isStopped) return Result.retry()
             try { Thread.sleep(500) } catch (_: InterruptedException) { return Result.retry() }
         }
-        if (isStopped) { DownloadSlots.release(); return Result.retry() }
         return try {
             val wait = DownloadSlots.millisUntilForegroundAllowed()
             if (wait > 0) {
                 try { Thread.sleep(wait) } catch (_: InterruptedException) { return Result.retry() }
             }
-            if (isStopped) Result.retry() else performWork()
+            if (isStopped) Result.retry() else transferNext()
         } finally { DownloadSlots.release() }
     }
 
-    private fun performWork(): Result {
+    /** Transfers the earliest waiting task, see [DownloadQueue]. */
+    private fun transferNext(): Result {
+        val dao = TaskDao(TaskDbHelper.getInstance(applicationContext))
+        // Work created by older versions has no network argument.
+        val allowCellular = if (inputData.keyValueMap.containsKey(ARG_ALLOW_CELLULAR)) {
+            inputData.getBoolean(ARG_ALLOW_CELLULAR, false)
+        } else {
+            dao.loadTask(id.toString())?.allowCellular ?: false
+        }
+        val claim = DownloadQueue.claim(allowCellular, System.currentTimeMillis()) { dao.loadAllTasks() }
+        val task = when (claim) {
+            is DownloadQueue.Claim.Found -> claim.task
+            DownloadQueue.Claim.Later -> return Result.retry()
+            DownloadQueue.Claim.Nothing -> return Result.success()
+        }
+        taskId = task.taskId
+        return try {
+            performWork(task)
+        } finally { DownloadQueue.finish(task.taskId) }
+    }
+
+    /** The system stopped this worker, or the user stopped its current task. */
+    private val stopRequested: Boolean
+        get() = isStopped || DownloadQueue.isStopRequested(taskId)
+
+    /** Status of the current task after [stopRequested]. */
+    private fun stoppedStatus(): DownloadStatus {
+        val current = taskDao?.loadTask(taskId)
+        return when {
+            current?.resumable == true -> DownloadStatus.PAUSED
+            current == null || current.status == DownloadStatus.CANCELED ||
+                DownloadQueue.isStopRequested(taskId) -> DownloadStatus.CANCELED
+            else -> DownloadStatus.ENQUEUED
+        }
+    }
+
+    private fun performWork(task: DownloadTask): Result {
         dbHelper = TaskDbHelper.getInstance(applicationContext)
         taskDao = TaskDao(dbHelper!!)
-        val url: String =
-            inputData.getString(ARG_URL) ?: throw IllegalArgumentException("Argument '$ARG_URL' should not be null")
-        val filename: String? =
-            inputData.getString(ARG_FILE_NAME) // ?: throw IllegalArgumentException("Argument '$ARG_FILE_NAME' should not be null")
-        val savedDir: String = inputData.getString(ARG_SAVED_DIR)
-            ?: throw IllegalArgumentException("Argument '$ARG_SAVED_DIR' should not be null")
-        val headers: String = inputData.getString(ARG_HEADERS)
-            ?: throw IllegalArgumentException("Argument '$ARG_HEADERS' should not be null")
-        var isResume: Boolean = inputData.getBoolean(ARG_IS_RESUME, false)
+        val url: String = task.url
+        val filename: String? = task.filename
+        val savedDir: String = task.savedDir
+        val headers: String = task.headers
         val timeout: Int = inputData.getInt(ARG_TIMEOUT, 15000)
         debug = inputData.getBoolean(ARG_DEBUG, false)
         step = inputData.getInt(ARG_STEP, 10)
@@ -170,15 +207,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
         msgFailed = res.getString(R.string.flutter_downloader_notification_failed)
         msgPaused = res.getString(R.string.flutter_downloader_notification_paused)
         msgComplete = res.getString(R.string.flutter_downloader_notification_complete)
-        val task = taskDao?.loadTask(id.toString())
-        // Task has been deleted or cancelled
-        if (task == null || task.status == DownloadStatus.CANCELED || task.status == DownloadStatus.COMPLETE) {
-            return Result.success()
-        }
-        showNotification = inputData.getBoolean(ARG_SHOW_NOTIFICATION, false)
-        clickToOpenDownloadedFile =
-            inputData.getBoolean(ARG_OPEN_FILE_FROM_NOTIFICATION, false)
-        saveInPublicStorage = inputData.getBoolean(ARG_SAVE_IN_PUBLIC_STORAGE, false)
+        showNotification = task.showNotification
+        clickToOpenDownloadedFile = task.openFileFromNotification
+        saveInPublicStorage = task.saveInPublicStorage
         primaryId = task.primaryId
         setupNotification(applicationContext)
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
@@ -192,7 +223,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
             } else ForegroundInfo(primaryId, notification)
             setForegroundAsync(info).get()
         } catch (_: Exception) {
-            taskDao?.updateTask(id.toString(), DownloadStatus.ENQUEUED, task.progress)
+            taskDao?.updateTask(taskId, DownloadStatus.ENQUEUED, task.progress)
             return Result.retry()
         }
         updateNotification(
@@ -203,39 +234,74 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
             null,
             false
         )
-        taskDao?.updateTask(id.toString(), DownloadStatus.RUNNING, task.progress)
+        taskDao?.updateTask(taskId, DownloadStatus.RUNNING, task.progress)
 
-        // automatic resume for partial files. (if the workmanager unexpectedly quited in background)
+        var attempt = 0
+        while (true) {
+            try {
+                downloadFile(
+                    applicationContext, url, savedDir, filename, headers,
+                    preparePartialFile(url, savedDir, filename), timeout
+                )
+                cleanUp()
+                dbHelper = null
+                taskDao = null
+                return Result.success()
+            } catch (e: IOException) {
+                val current = taskDao?.loadTask(taskId)
+                if (current == null || current.status == DownloadStatus.CANCELED || current.resumable) {
+                    return Result.success()
+                }
+                // Retry here, keeping the slot: giving it away after a short
+                // connection loss would let a later episode go first.
+                val retryNow = !isStopped && !DownloadQueue.isSubtitle(task) &&
+                    attempt < RETRY_DELAYS_SECONDS.size && pause(RETRY_DELAYS_SECONDS[attempt])
+                attempt++
+                if (retryNow) continue
+                if (!isStopped && !isServerUnreachable(e)) {
+                    // Only this file has a problem; do not hold up the others.
+                    DownloadQueue.defer(taskId, System.currentTimeMillis() + DEFER_MS)
+                }
+                // A task cancelled during the pause must not be queued again.
+                if (DownloadQueue.isStopRequested(taskId)) return Result.success()
+                taskDao?.updateTask(taskId, DownloadStatus.ENQUEUED, lastProgress)
+                updateNotification(applicationContext, filename ?: url, DownloadStatus.ENQUEUED, lastProgress, null, false)
+                return Result.retry()
+            } catch (e: Exception) {
+                updateNotification(applicationContext, filename ?: url, DownloadStatus.FAILED, -1, null, true)
+                taskDao?.updateTask(taskId, DownloadStatus.FAILED, lastProgress)
+                dbHelper = null
+                taskDao = null
+                return Result.failure()
+            }
+        }
+    }
+
+    /** Returns whether the transfer continues a partial file (if the workmanager unexpectedly quited in background). */
+    private fun preparePartialFile(url: String, savedDir: String, filename: String?): Boolean {
         val saveFilePath = savedDir + File.separator + filename
         val partialFile = File(if (saveInPublicStorage) saveFilePath else "$saveFilePath.part")
         if (!saveInPublicStorage && File(saveFilePath).exists() && !partialFile.exists()) {
             File(saveFilePath).renameTo(partialFile)
         }
-        if (Uri.parse(url).getQueryParameter("Static") == "false") isResume = false
-        if (partialFile.exists() && partialFile.length() > 0 && Uri.parse(url).getQueryParameter("Static") != "false") {
-            isResume = true
-            log("exists file for " + filename + "automatic resuming...")
-        }
-        return try {
-            downloadFile(applicationContext, url, savedDir, filename, headers, isResume, timeout)
-            cleanUp()
-            dbHelper = null
-            taskDao = null
-            Result.success()
-        } catch (e: IOException) {
-            val current = taskDao?.loadTask(id.toString())
-            if (current?.status == DownloadStatus.CANCELED || current?.resumable == true) return Result.success()
-            taskDao?.updateTask(id.toString(), DownloadStatus.ENQUEUED, lastProgress)
-            updateNotification(applicationContext, filename ?: url, DownloadStatus.ENQUEUED, lastProgress, null, false)
-            Result.retry()
-        } catch (e: Exception) {
-            updateNotification(applicationContext, filename ?: url, DownloadStatus.FAILED, -1, null, true)
-            taskDao?.updateTask(id.toString(), DownloadStatus.FAILED, lastProgress)
-            dbHelper = null
-            taskDao = null
-            Result.failure()
-        }
+        // Transcoded streams have no stable byte offsets.
+        return partialFile.length() > 0 && Uri.parse(url).getQueryParameter("Static") != "false"
     }
+
+    /** Waits unless stopped; returns whether the task should still run. */
+    private fun pause(seconds: Int): Boolean {
+        val until = System.currentTimeMillis() + seconds * 1000L
+        while (System.currentTimeMillis() < until) {
+            if (stopRequested) return false
+            try { Thread.sleep(500) } catch (_: InterruptedException) { return false }
+        }
+        return !stopRequested
+    }
+
+    private fun isServerUnreachable(e: IOException) =
+        e is ConnectException || e is UnknownHostException || e is NoRouteToHostException ||
+            // A read timeout concerns one file, a connection timeout all of them.
+            e is SocketTimeoutException && e.message.orEmpty().contains("connect", ignoreCase = true)
 
     private fun setupHeaders(conn: HttpURLConnection, headers: String) {
         if (headers.isNotEmpty()) {
@@ -293,7 +359,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
         var times: Int
         visited = HashMap()
         try {
-            val task = taskDao?.loadTask(id.toString())
+            val task = taskDao?.loadTask(taskId)
             if (task != null) {
                 lastProgress = task.progress
             }
@@ -351,7 +417,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
             }
             httpConn!!.connect()
             val contentType: String?
-            if ((responseCode == HttpURLConnection.HTTP_OK || isResume && responseCode == HttpURLConnection.HTTP_PARTIAL) && !isStopped) {
+            if ((responseCode == HttpURLConnection.HTTP_OK || isResume && responseCode == HttpURLConnection.HTTP_PARTIAL) && !stopRequested) {
                 val append = isResume && responseCode == HttpURLConnection.HTTP_PARTIAL
                 downloadedBytes = DownloadResponsePolicy.offset(isResume, responseCode, downloadedBytes, httpConn.getHeaderField("Content-Range"))
                 contentType = httpConn.contentType
@@ -383,7 +449,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
                     }
                 }
                 log("fileName = $actualFilename")
-                taskDao?.updateTask(id.toString(), actualFilename, contentType)
+                taskDao?.updateTask(taskId, actualFilename, contentType)
 
                 // opens input stream from the HTTP connection
                 inputStream = httpConn.inputStream
@@ -413,8 +479,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
                 var count = downloadedBytes
                 var bytesRead: Int
                 val buffer = ByteArray(BUFFER_SIZE)
-                // using isStopped to monitor canceling task
-                while (inputStream.read(buffer).also { bytesRead = it } != -1 && !isStopped) {
+                // using stopRequested to monitor canceling task
+                while (inputStream.read(buffer).also { bytesRead = it } != -1 && !stopRequested) {
                     count += bytesRead.toLong()
                     val totalBytes = contentLength + downloadedBytes
                     val progress = if (contentLength <= 0L || totalBytes <= 0L) {
@@ -436,7 +502,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
                         // but commenting this line causes tasks loaded from DB missing current downloading progress,
                         // however, this missing data should be temporary and it will be updated as soon as
                         // a new bunch of data fetched and a notification sent
-                        taskDao!!.updateTask(id.toString(), DownloadStatus.RUNNING, progress)
+                        taskDao!!.updateTask(taskId, DownloadStatus.RUNNING, progress)
                         updateNotification(
                             context,
                             actualFilename,
@@ -447,7 +513,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
                         )
                     }
                 }
-                if (!isStopped) {
+                // Read once: a stop from now on must not requeue a finished file.
+                val stopped = stopRequested
+                if (!stopped) {
                     DownloadResponsePolicy.verify(count - downloadedBytes, contentLength)
                     outputStream?.flush()
                     outputStream?.close()
@@ -458,10 +526,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
                         savedFilePath = completed.path
                     }
                 }
-                val loadedTask = taskDao?.loadTask(id.toString())
-                val progress = if (isStopped && loadedTask!!.resumable) lastProgress else 100
+                val progress = if (stopped) lastProgress else 100
                 val status =
-                    if (isStopped) if (loadedTask!!.resumable) DownloadStatus.PAUSED else if (loadedTask.status == DownloadStatus.CANCELED) DownloadStatus.CANCELED else DownloadStatus.ENQUEUED else DownloadStatus.COMPLETE
+                    if (stopped) stoppedStatus() else DownloadStatus.COMPLETE
                 val storage: Int = ContextCompat.checkSelfPermission(
                     applicationContext,
                     Manifest.permission.WRITE_EXTERNAL_STORAGE
@@ -495,20 +562,20 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
                         }
                     }
                 }
-                taskDao!!.updateTask(id.toString(), status, progress)
+                taskDao!!.updateTask(taskId, status, progress)
                 updateNotification(context, actualFilename, status, progress, pendingIntent, true)
-                log(if (isStopped) "Download canceled" else "File downloaded")
+                log(if (stopped) "Download canceled" else "File downloaded")
             } else {
-                if (!isStopped && (responseCode == 408 || responseCode == 429 || responseCode >= 500 || responseCode == 416)) {
+                val stopped = stopRequested
+                if (!stopped && (responseCode == 408 || responseCode == 429 || responseCode >= 500 || responseCode == 416)) {
                     if (responseCode == 416) File(savedDir, "$actualFilename.part").delete()
                     throw IOException("Temporary HTTP failure: $responseCode")
                 }
-                val loadedTask = taskDao!!.loadTask(id.toString())
                 val status =
-                    if (isStopped) if (loadedTask!!.resumable) DownloadStatus.PAUSED else if (loadedTask.status == DownloadStatus.CANCELED) DownloadStatus.CANCELED else DownloadStatus.ENQUEUED else DownloadStatus.FAILED
-                taskDao!!.updateTask(id.toString(), status, lastProgress)
+                    if (stopped) stoppedStatus() else DownloadStatus.FAILED
+                taskDao!!.updateTask(taskId, status, lastProgress)
                 updateNotification(context, actualFilename ?: fileURL, status, -1, null, true)
-                log(if (isStopped) "Download canceled" else "Server replied HTTP code: $responseCode")
+                log(if (stopped) "Download canceled" else "Server replied HTTP code: $responseCode")
             }
         } finally {
             if (outputStream != null) {
@@ -587,7 +654,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
     }
 
     private fun cleanUp() {
-        val task = taskDao!!.loadTask(id.toString())
+        val task = taskDao!!.loadTask(taskId)
         if (task != null && task.status != DownloadStatus.COMPLETE && !task.resumable) {
             var filename = task.filename
             if (filename == null) {
@@ -742,7 +809,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
         val args: MutableList<Any> = ArrayList()
         val callbackHandle: Long = inputData.getLong(ARG_CALLBACK_HANDLE, 0)
         args.add(callbackHandle)
-        args.add(id.toString())
+        args.add(taskId)
         args.add(status.ordinal)
         args.add(progress)
         synchronized(isolateStarted) {
@@ -881,19 +948,13 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
     }
 
     companion object {
-        const val ARG_URL = "url"
-        const val ARG_FILE_NAME = "file_name"
-        const val ARG_SAVED_DIR = "saved_file"
-        const val ARG_HEADERS = "headers"
-        const val ARG_IS_RESUME = "is_resume"
         const val ARG_TIMEOUT = "timeout"
-        const val ARG_SHOW_NOTIFICATION = "show_notification"
-        const val ARG_OPEN_FILE_FROM_NOTIFICATION = "open_file_from_notification"
+        const val ARG_ALLOW_CELLULAR = "allow_cellular"
+        private const val DEFER_MS = 10 * 60 * 1000L
+        private val RETRY_DELAYS_SECONDS = intArrayOf(5, 15, 30, 60)
         const val ARG_CALLBACK_HANDLE = "callback_handle"
         const val ARG_DEBUG = "debug"
         const val ARG_STEP = "step"
-        const val ARG_SAVE_IN_PUBLIC_STORAGE = "save_in_public_storage"
-        const val ARG_IGNORESSL = "ignoreSsl"
         private val TAG = DownloadWorker::class.java.simpleName
         private const val BUFFER_SIZE = 4096
         private const val CHANNEL_ID = "FLUTTER_DOWNLOADER_NOTIFICATION"

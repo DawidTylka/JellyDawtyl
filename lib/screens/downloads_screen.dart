@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:convert';
 import '../l10n/app_localizations.dart';
 import 'player/player_screen.dart';
+import '../utils/download_file_name.dart';
 import '../services/download_service.dart';
 import '../services/playback_sync_service.dart';
 import '../widgets/active_downloads_panel.dart';
@@ -83,7 +84,13 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       ..addEntries(entries);
   }
 
-  Map<String, dynamic>? _readMetadata(File videoFile) {
+  /// The sidecar, with the file name filling in for a missing one.
+  Map<String, dynamic>? _readMetadata(File videoFile) => {
+    ...metadataFromFileName(videoFile.path),
+    ...?_readSidecar(videoFile),
+  };
+
+  Map<String, dynamic>? _readSidecar(File videoFile) {
     if (_metadataCache.containsKey(videoFile.path)) {
       return _metadataCache[videoFile.path];
     }
@@ -454,77 +461,83 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
 
     return ListView(
       children: [
-        ...seasons.entries.map((entry) {
-          final seasonFiles = entry.value;
-          final watched = seasonFiles.where(_isPlayed).length;
-          return ExpansionTile(
-            key: PageStorageKey('offline-season-${entry.key}'),
-            initiallyExpanded: true,
-            collapsedBackgroundColor: Colors.white12,
-            backgroundColor: Colors.white10,
-            leading: const Icon(Icons.video_collection, color: Colors.white),
-            title: Row(
-              children: [
-                Text(
-                  'SEZON ${entry.key}',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1.2,
-                  ),
+        ...(seasons.entries.toList()..sort((a, b) => a.key.compareTo(b.key)))
+            .map((entry) {
+              final seasonFiles = entry.value;
+              final watched = seasonFiles.where(_isPlayed).length;
+              return ExpansionTile(
+                key: PageStorageKey('offline-season-${entry.key}'),
+                initiallyExpanded: true,
+                collapsedBackgroundColor: Colors.white12,
+                backgroundColor: Colors.white10,
+                leading: const Icon(
+                  Icons.video_collection,
+                  color: Colors.white,
                 ),
-                const SizedBox(width: 10),
-                _seasonBadge(watched, seasonFiles.length),
-              ],
-            ),
-            children: seasonFiles.map((file) {
-              final index = _visibleItems.indexOf(file);
-              final metadata = _readMetadata(file) ?? <String, dynamic>{};
-              final episode = Episode.fromJson({
-                ...metadata,
-                'Id': metadata['Id'] ?? '',
-                'Name': metadata['Name'] ?? _displayName(file),
-                'IndexNumber': metadata['IndexNumber'] ?? _episodeNumber(file),
-                'ParentIndexNumber': metadata['ParentIndexNumber'] ?? entry.key,
-              });
-              final poster = File(
-                '${file.path.substring(0, file.path.length - 4)}.jpg',
-              );
-              final selected = _selectedIndices.contains(index);
-              return GestureDetector(
-                onLongPress: () => _toggleSelection(index),
-                onTap: () => _isSelectionMode
-                    ? _toggleSelection(index)
-                    : _playDownloaded(file, metadata),
-                child: Stack(
+                title: Row(
                   children: [
-                    EpisodeCard(
-                      episode: episode,
-                      baseUrl: '',
-                      token: '',
-                      userId: '',
-                      isOffline: true,
-                      offlineImage: poster,
-                      onDownload: () => _isSelectionMode
-                          ? _toggleSelection(index)
-                          : _playDownloaded(file, metadata),
-                    ),
-                    if (selected)
-                      const Positioned(
-                        right: 24,
-                        top: 16,
-                        child: Icon(
-                          Icons.check_circle,
-                          color: Colors.greenAccent,
-                        ),
+                    Text(
+                      'SEZON ${entry.key}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1.2,
                       ),
+                    ),
+                    const SizedBox(width: 10),
+                    _seasonBadge(watched, seasonFiles.length),
                   ],
                 ),
+                children: seasonFiles.map((file) {
+                  final index = _visibleItems.indexOf(file);
+                  final metadata = _readMetadata(file) ?? <String, dynamic>{};
+                  final episode = Episode.fromJson({
+                    ...metadata,
+                    'Id': metadata['Id'] ?? '',
+                    'Name': _title(file, metadata),
+                    'IndexNumber':
+                        metadata['IndexNumber'] ?? _episodeNumber(file),
+                    'ParentIndexNumber':
+                        metadata['ParentIndexNumber'] ?? entry.key,
+                  });
+                  final poster = File(
+                    '${file.path.substring(0, file.path.length - 4)}.jpg',
+                  );
+                  final selected = _selectedIndices.contains(index);
+                  return GestureDetector(
+                    onLongPress: () => _toggleSelection(index),
+                    onTap: () => _isSelectionMode
+                        ? _toggleSelection(index)
+                        : _playDownloaded(file, metadata),
+                    child: Stack(
+                      children: [
+                        EpisodeCard(
+                          episode: episode,
+                          baseUrl: '',
+                          token: '',
+                          userId: '',
+                          isOffline: true,
+                          offlineImage: poster,
+                          onDownload: () => _isSelectionMode
+                              ? _toggleSelection(index)
+                              : _playDownloaded(file, metadata),
+                        ),
+                        if (selected)
+                          const Positioned(
+                            right: 24,
+                            top: 16,
+                            child: Icon(
+                              Icons.check_circle,
+                              color: Colors.greenAccent,
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                }).toList(),
               );
-            }).toList(),
-          );
-        }),
+            }),
         ...otherFiles.map(_buildDownloadedMovie),
       ],
     );
@@ -552,7 +565,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       leading: selected
           ? const Icon(Icons.check_circle, color: Colors.greenAccent)
           : _buildThumbnail(poster, File('${file.parent.path}/folder.jpg')),
-      title: Text(metadata['Name'] as String? ?? _displayName(file)),
+      title: Text(_title(file, metadata)),
       subtitle: Text(
         cleanHtmlDescription(metadata['Overview'] as String?),
         maxLines: 2,
@@ -584,7 +597,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       MaterialPageRoute(
         builder: (context) => PlayerScreen(
           url: file.path,
-          title: metadata['Name'] as String? ?? _displayName(file),
+          title: _title(file, metadata),
           isOffline: true,
           itemId: metadata['Id'] as String? ?? '',
           startPositionMs: positionMs > 0 && !isPlayed ? positionMs : null,
@@ -610,12 +623,18 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       1;
 
   int _episodeNumber(File file) =>
+      (_readMetadata(file)?['IndexNumber'] as num?)?.toInt() ??
       int.tryParse(
         RegExp(r'_S\d+E(\d+)').firstMatch(file.path)?.group(1) ?? '',
       ) ??
       0;
 
-  String _displayName(File file) => file.uri.pathSegments.last
-      .replaceAll(RegExp(r'\.mp4$', caseSensitive: false), '')
-      .replaceAll('_', ' ');
+  String _title(File file, Map<String, dynamic> metadata) {
+    final name = metadata['Name'];
+    if (name is String && name.isNotEmpty) return name;
+    final number = metadata['IndexNumber'];
+    return number is int
+        ? AppLocalizations.of(context)!.episodeNumber(number)
+        : titleFromFileName(file.path);
+  }
 }

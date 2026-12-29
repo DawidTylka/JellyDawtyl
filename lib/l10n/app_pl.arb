@@ -464,5 +464,77 @@
       }
     }
   },
-  "general": "Ogólne"
+  "general": "Ogólne",
+  "jellyserDiscover": "Odkrywaj",
+  "jellyserMyRequests": "Moje prośby",
+  "jellyserSearchHint": "Szukaj filmów i seriali",
+  "jellyserSearchMore": "Nie ma na serwerze? Poszukaj w {label}",
+  "@jellyserSearchMore": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "jellyserRequest": "Poproś",
+  "jellyserRequestSeasons": "Poproś o wybrane sezony ({count})",
+  "@jellyserRequestSeasons": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "jellyserRequestSent": "Wysłano prośbę: {title}",
+  "@jellyserRequestSent": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "jellyserCancelRequest": "Wycofaj prośbę",
+  "jellyserCancelQuestion": "Wycofać prośbę o „{title}”?",
+  "@jellyserCancelQuestion": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "jellyserCancelled": "Wycofano prośbę: {title}",
+  "@jellyserCancelled": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "jellyserOpenInLibrary": "Otwórz w bibliotece",
+  "jellyserNoRequests": "Nie masz jeszcze żadnych próśb",
+  "jellyserSeasons": "Sezony",
+  "jellyserSeasonList": "Sezony: {seasons}",
+  "@jellyserSeasonList": {
+    "placeholders": {
+      "seasons": {
+        "type": "String"
+      }
+    }
+  },
+  "jellyserStatusRequested": "Poproszono",
+  "jellyserStatusProcessing": "W trakcie",
+  "jellyserStatusPartial": "Częściowo dostępne",
+  "jellyserStatusAvailable": "Dostępne",
+  "jellyserStatusBlocked": "Zablokowane",
+  "jellyserStatusPending": "Czeka na akceptację",
+  "jellyserStatusDeclined": "Odrzucone",
+  "jellyserStatusFailed": "Błąd",
+  "jellyserErrorUnreachable": "Brak połączenia z Jellyseerr.",
+  "jellyserErrorAutoLoginOff": "Automatyczne logowanie jest wyłączone w ustawieniach wtyczki Jellyser.",
+  "jellyserErrorQuickConnect": "Nie udało się zalogować. Sprawdź, czy Quick Connect jest włączony w Jellyfinie.",
+  "jellyserErrorAccess": "Jellyseerr nie wpuszcza tego konta. Administrator musi je tam zaimportować.",
+  "jellyserErrorNotAllowed": "Nie masz uprawnień do tej operacji w Jellyseerr.",
+  "jellyserErrorQuota": "Wykorzystano limit próśb.",
+  "jellyserErrorDuplicate": "Ktoś już o to poprosił.",
+  "jellyserErrorOther": "Coś poszło nie tak po stronie Jellyseerr."
 }

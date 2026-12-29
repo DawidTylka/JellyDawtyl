@@ -5,6 +5,7 @@ import '../l10n/app_localizations.dart';
 import '../models/episode.dart';
 import '../utils/html_description.dart';
 import '../utils/jellyfin_auth.dart';
+import 'jellyser_widgets.dart';
 import 'unwanted_actions.dart';
 
 /// Top of the series screen: backdrop, facts, overview, the episode to
@@ -14,6 +15,7 @@ class SeriesHeader extends StatefulWidget {
   final Map<String, dynamic>? details;
   final String baseUrl;
   final String token;
+  final String userId;
   final Episode? nextEpisode;
   final VoidCallback? onPlayNext;
   final VoidCallback? onUnwantedChanged;
@@ -24,6 +26,7 @@ class SeriesHeader extends StatefulWidget {
     required this.details,
     required this.baseUrl,
     required this.token,
+    required this.userId,
     this.nextEpisode,
     this.onPlayNext,
     this.onUnwantedChanged,
@@ -150,6 +153,12 @@ class _SeriesHeaderState extends State<SeriesHeader> {
                 token: widget.token,
                 itemId: widget.seriesId,
                 onChanged: (_) => widget.onUnwantedChanged?.call(),
+              ),
+              JellyserButton(
+                baseUrl: widget.baseUrl,
+                token: widget.token,
+                userId: widget.userId,
+                itemId: widget.seriesId,
               ),
               if (overview.isNotEmpty) ...[
                 const SizedBox(height: 14),

@@ -6,8 +6,10 @@ import 'package:flutter_downloader/flutter_downloader.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../models/jellyfin_item.dart';
+import '../utils/download_file_name.dart';
 import '../utils/server_url.dart';
 import 'jellyfin_api.dart';
+import 'playback_sync_service.dart';
 import 'storage_service.dart';
 
 import 'downloaders/base_downloader.dart';
@@ -68,7 +70,9 @@ class DownloadService {
   Map<String, Map<String, dynamic>> _pendingMetadataPreparations = {};
   bool _failuresInitialized = false;
   final Set<String> _enqueueingItemIds = {};
-  final Set<String> _preparingMetadataItemIds = {};
+
+  /// Items being prepared; the value tells whether the description is saved.
+  final Map<String, bool> _preparingMetadataItemIds = {};
   // Cancellation state. Desktop transfers stop through their CancelToken;
   // Android tasks created by a request that was in flight while the user
   // cancelled are swept by the next background sync.
@@ -132,9 +136,15 @@ class DownloadService {
     if (Platform.isAndroid) await initializeBackgroundDownloads();
     await updateConcurrencyLimit();
     final ids = itemIds.toSet();
-    final selected = failedDownloads.value
-        .where((entry) => ids.contains(entry['itemId']))
-        .toList();
+    final selected =
+        failedDownloads.value
+            .where((entry) => ids.contains(entry['itemId']))
+            .toList()
+          // Failures are listed in the order they happened; the file names
+          // (S001E002) put the episodes of a series back in order.
+          ..sort(
+            (a, b) => (_recordPath(a) ?? '').compareTo(_recordPath(b) ?? ''),
+          );
     await dismissFailedDownloads(ids);
     for (final record in selected) {
       final itemId = record['itemId'] as String;
@@ -472,6 +482,94 @@ class DownloadService {
     });
   }
 
+  /// Changes a metadata sidecar. Progress, server data and subtitles are
+  /// written by different parts of the app, so every change goes through the
+  /// same lock and never leaves a half-written file. [change] gets null when
+  /// there is no readable sidecar and returns null to write nothing.
+  Future<void> updateSidecar(
+    String videoPath,
+    Map<String, dynamic>? Function(Map<String, dynamic>? current) change,
+  ) {
+    final path = '$videoPath.json';
+    return _withPathLock('$path#update', () async {
+      final updated = change(await _readSidecar(path));
+      if (updated == null) return;
+      await _writeStringAtomic(
+        path,
+        const JsonEncoder.withIndent('  ').convert(updated),
+      );
+    });
+  }
+
+  static Future<Map<String, dynamic>?> _readSidecar(String path) async {
+    try {
+      final file = File(path);
+      if (!await file.exists()) return null;
+      final data = jsonDecode(await file.readAsString());
+      return data is Map<String, dynamic> ? data : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool _isRepairing = false;
+
+  /// Fetches the metadata again for finished downloads whose sidecar is
+  /// missing or damaged. Older versions left such files behind when the
+  /// connection dropped before all subtitles were downloaded.
+  Future<void> repairMissingMetadata(Map<String, String> credentials) async {
+    if (_isRepairing) return;
+    _isRepairing = true;
+    try {
+      final baseUrl = credentials['baseUrl'];
+      final token = credentials['token'];
+      final userId = credentials['userId'];
+      if (baseUrl == null || token == null || userId == null) return;
+      final root = Directory(await getDirectoryPath());
+      if (!await root.exists()) return;
+      var added = false;
+      await for (final folder in root.list(followLinks: false)) {
+        if (folder is! Directory) continue;
+        await for (final file in folder.list(followLinks: false)) {
+          if (file is! File || !file.path.toLowerCase().endsWith('.mp4')) {
+            continue;
+          }
+          final itemId = itemIdFromFileName(file.path);
+          if (itemId == null ||
+              _pendingMetadataPreparations.containsKey(itemId) ||
+              _backgroundTasks.containsKey(itemId) ||
+              activeDownloads.value.containsKey(itemId) ||
+              await _readSidecar('${file.path}.json') != null) {
+            continue;
+          }
+          final preparation = <String, dynamic>{
+            'baseUrl': baseUrl,
+            'token': token,
+            'userId': userId,
+            'seriesId': null,
+            'seriesDir': folder.path,
+            'fileName': file.uri.pathSegments.last,
+            'repair': true,
+          };
+          if (Platform.isAndroid) {
+            _pendingMetadataPreparations[itemId] = preparation;
+            added = true;
+          } else {
+            await _prepareMetadata(itemId, preparation);
+          }
+        }
+      }
+      if (added) {
+        await _savePendingMetadataPreparations();
+        await _processPendingMetadataPreparations();
+      }
+    } catch (error) {
+      debugPrint('Nie udało się naprawić opisów (${error.runtimeType}).');
+    } finally {
+      _isRepairing = false;
+    }
+  }
+
   /// Downloads an image once; a failure only costs the picture.
   Future<void> _downloadImageOnce(
     Dio dio,
@@ -529,16 +627,19 @@ class DownloadService {
     if (!Platform.isAndroid || !FlutterDownloader.initialized) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final entry in _pendingMetadataPreparations.entries.toList()) {
-      if (_preparingMetadataItemIds.length >=
-          _maxParallelMetadataPreparations) {
-        break;
-      }
       final itemId = entry.key;
+      // Descriptions have their own slots: waiting for the subtitles of the
+      // first episodes must not leave the rest of a season without titles.
+      final described = entry.value['described'] == true;
+      final sameStep = _preparingMetadataItemIds.values.where(
+        (value) => value == described,
+      );
+      if (sameStep.length >= _maxParallelMetadataPreparations) continue;
       if (_enqueueingItemIds.contains(itemId)) continue;
-      if (_preparingMetadataItemIds.contains(itemId)) continue;
+      if (_preparingMetadataItemIds.containsKey(itemId)) continue;
       final retryAt = entry.value['retryAt'] as int? ?? 0;
       if (retryAt > now) continue;
-      _preparingMetadataItemIds.add(itemId);
+      _preparingMetadataItemIds[itemId] = described;
       unawaited(_prepareMetadata(itemId, entry.value));
     }
   }
@@ -547,15 +648,45 @@ class DownloadService {
     String itemId,
     Map<String, dynamic> preparation,
   ) async {
+    var described = false;
     try {
-      await _downloadJsonMetadata(
+      final baseUrl = normalizeServerUrl(preparation['baseUrl'] as String);
+      // Signing in again revokes the token saved with the download.
+      final account = await _storage.getCredentials();
+      final sameAccount =
+          account?['baseUrl'] == baseUrl &&
+          account?['userId'] == preparation['userId'];
+      final token = sameAccount
+          ? account!['token']!
+          : preparation['token'] as String;
+      final seriesDir = Directory(preparation['seriesDir'] as String);
+      final fileName = preparation['fileName'] as String;
+      if (preparation['described'] != true) {
+        final seriesId = await _downloadDescription(
+          itemId: itemId,
+          baseUrl: baseUrl,
+          token: token,
+          userId: preparation['userId'] as String,
+          seriesDir: seriesDir,
+          fileName: fileName,
+        );
+        preparation['seriesId'] ??= seriesId;
+        preparation['described'] = true;
+        described = true;
+        // Subtitles are the next step, see _processPendingMetadataPreparations.
+        if (Platform.isAndroid) {
+          await _savePendingMetadataPreparations();
+          return;
+        }
+      }
+      await _downloadSubtitlesAndSeries(
         itemId: itemId,
-        baseUrl: normalizeServerUrl(preparation['baseUrl'] as String),
-        token: preparation['token'] as String,
+        baseUrl: baseUrl,
+        token: token,
         userId: preparation['userId'] as String,
         seriesId: preparation['seriesId'] as String?,
-        seriesDir: Directory(preparation['seriesDir'] as String),
-        fileName: preparation['fileName'] as String,
+        seriesDir: seriesDir,
+        fileName: fileName,
       );
       if (identical(_pendingMetadataPreparations[itemId], preparation)) {
         _pendingMetadataPreparations.remove(itemId);
@@ -565,6 +696,10 @@ class DownloadService {
       final current = _pendingMetadataPreparations[itemId];
       if (current != null) {
         final attempts = (current['attempts'] as int? ?? 0) + 1;
+        // The item may be gone from the server; the next start tries again.
+        if (current['repair'] == true && attempts >= 5) {
+          _pendingMetadataPreparations.remove(itemId);
+        }
         final delaySeconds = (15 * (1 << (attempts - 1).clamp(0, 5))).clamp(
           15,
           480,
@@ -580,6 +715,7 @@ class DownloadService {
       );
     } finally {
       _preparingMetadataItemIds.remove(itemId);
+      if (described) unawaited(_processPendingMetadataPreparations());
     }
   }
 
@@ -1147,12 +1283,21 @@ class DownloadService {
         // submit it if Android killed the process between these two steps.
         await _saveBackgroundTasks();
       } else {
-        await _downloadJsonMetadata(
+        final userId = await _storage.getString('userId') ?? '';
+        final seriesId = await _downloadDescription(
           itemId: itemId,
           baseUrl: baseUrl,
           token: token,
-          userId: await _storage.getString('userId') ?? '',
-          seriesId: item.seriesId,
+          userId: userId,
+          seriesDir: seriesDir,
+          fileName: fileName,
+        );
+        await _downloadSubtitlesAndSeries(
+          itemId: itemId,
+          baseUrl: baseUrl,
+          token: token,
+          userId: userId,
+          seriesId: item.seriesId ?? seriesId,
           seriesDir: seriesDir,
           fileName: fileName,
         );
@@ -1389,7 +1534,67 @@ class DownloadService {
     );
   }
 
-  Future<void> _downloadJsonMetadata({
+  Future<Map<String, dynamic>> _fetchItemMetadata({
+    required String itemId,
+    required String baseUrl,
+    required String token,
+    required String userId,
+  }) async {
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 30),
+        receiveTimeout: const Duration(minutes: 2),
+      ),
+    );
+    try {
+      final response = await dio.get(
+        '$baseUrl/Items/$itemId',
+        queryParameters: {'UserId': userId},
+        options: Options(headers: jellyfinAuthHeaders(token)),
+      );
+      return Map<String, dynamic>.from(response.data as Map);
+    } catch (e) {
+      debugPrint('Nie udało się pobrać metadanych $itemId (${e.runtimeType}).');
+      throw StateError('Nie udało się pobrać metadanych.');
+    }
+  }
+
+  /// Saves the sidecar and returns the ID of the item's series. Runs before
+  /// the subtitles, which can take minutes or fail: without this file the
+  /// episode has no title and its progress is not saved.
+  Future<String?> _downloadDescription({
+    required String itemId,
+    required String baseUrl,
+    required String token,
+    required String userId,
+    required Directory seriesDir,
+    required String fileName,
+  }) async {
+    final metadata = await _fetchItemMetadata(
+      itemId: itemId,
+      baseUrl: baseUrl,
+      token: token,
+      userId: userId,
+    );
+    // Intro/credits segments (Intro Skipper), so skipping works offline.
+    final segments = await JellyfinApi().fetchMediaSegments(
+      baseUrl: baseUrl,
+      token: token,
+      itemId: itemId,
+    );
+    if (segments.isNotEmpty) metadata['MediaSegments'] = segments;
+    await updateSidecar(
+      '${seriesDir.path}/$fileName',
+      (current) => {
+        ...metadata,
+        'DownloadedSubtitles': current?['DownloadedSubtitles'] ?? const [],
+      },
+    );
+    PlaybackSyncService.instance.downloadedMetadataRevision.value++;
+    return metadata['SeriesId'] as String?;
+  }
+
+  Future<void> _downloadSubtitlesAndSeries({
     required String itemId,
     required String baseUrl,
     required String token,
@@ -1398,61 +1603,33 @@ class DownloadService {
     required Directory seriesDir,
     required String fileName,
   }) async {
-    final dio = Dio(
-      BaseOptions(
-        connectTimeout: const Duration(seconds: 30),
-        receiveTimeout: const Duration(minutes: 2),
-      ),
-    );
-    Future<Map<String, dynamic>?> fetchItem(String id) async {
-      try {
-        final response = await dio.get(
-          '$baseUrl/Items/$id',
-          queryParameters: {'UserId': userId},
-          options: Options(headers: jellyfinAuthHeaders(token)),
-        );
-        if (response.data is Map) {
-          return Map<String, dynamic>.from(response.data as Map);
-        }
-      } catch (e) {
-        debugPrint('Nie udało się pobrać metadanych $id (${e.runtimeType}).');
-      }
-      return null;
-    }
-
-    final itemMetadata = await fetchItem(itemId);
-    if (itemMetadata == null) {
-      throw StateError('Nie udało się pobrać metadanych odcinka.');
-    }
-    final downloadedSubtitles = await _downloadAllSubtitles(
+    final subtitles = await _downloadAllSubtitles(
       itemId: itemId,
       baseUrl: baseUrl,
       token: token,
       seriesDir: seriesDir,
       videoFileName: fileName,
     );
-    itemMetadata['DownloadedSubtitles'] = downloadedSubtitles;
-    // Intro/credits segments (Intro Skipper), so skipping works offline.
-    final segments = await JellyfinApi().fetchMediaSegments(
+    // Merged into the current sidecar: it may hold progress made meanwhile.
+    await updateSidecar(
+      '${seriesDir.path}/$fileName',
+      (current) => {
+        ...?current,
+        if (current == null) 'Id': itemId,
+        'DownloadedSubtitles': subtitles,
+      },
+    );
+    if (seriesId == null || seriesId.isEmpty) return;
+    final series = await _fetchItemMetadata(
+      itemId: seriesId,
       baseUrl: baseUrl,
       token: token,
-      itemId: itemId,
+      userId: userId,
     );
-    if (segments.isNotEmpty) itemMetadata['MediaSegments'] = segments;
     await _writeStringAtomic(
-      '${seriesDir.path}/$fileName.json',
-      const JsonEncoder.withIndent('  ').convert(itemMetadata),
+      '${seriesDir.path}/series.json',
+      const JsonEncoder.withIndent('  ').convert(series),
     );
-    if (seriesId != null && seriesId.isNotEmpty) {
-      final seriesMetadata = await fetchItem(seriesId);
-      if (seriesMetadata == null) {
-        throw StateError('Nie udało się pobrać metadanych serialu.');
-      }
-      await _writeStringAtomic(
-        '${seriesDir.path}/series.json',
-        const JsonEncoder.withIndent('  ').convert(seriesMetadata),
-      );
-    }
   }
 
   static const subtitleWaitTimeout = Duration(minutes: 10);

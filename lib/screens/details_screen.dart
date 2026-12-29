@@ -13,6 +13,7 @@ import '../widgets/ad_banner_widget.dart';
 import '../widgets/favorite_button.dart';
 import '../widgets/quality_picker.dart';
 import 'item_navigation.dart';
+import '../widgets/jellyser_widgets.dart';
 import '../widgets/unwanted_actions.dart';
 import 'player/player_screen.dart';
 import 'series_details_screen.dart';
@@ -428,6 +429,13 @@ class _DetailsScreenState extends State<DetailsScreen> {
                             // "Nieulubione" also removes the favorite.
                             if (status.unwanted) _loadFullDetails();
                           },
+                        ),
+                        JellyserButton(
+                          key: ValueKey(item.id),
+                          baseUrl: widget.baseUrl,
+                          token: widget.token,
+                          userId: widget.userId,
+                          itemId: item.id,
                         ),
                         ..._buildTagline(),
                         const SizedBox(height: 20),

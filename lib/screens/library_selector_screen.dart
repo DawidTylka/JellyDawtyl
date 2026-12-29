@@ -10,8 +10,10 @@ import 'settings/settings_screen.dart';
 import '../widgets/ad_banner_widget.dart';
 import '../widgets/jellyfin_section.dart';
 import 'favorites_screen.dart';
+import 'jellyser_screen.dart';
 import 'search_screen.dart';
 import 'unwanted_lists_screen.dart';
+import '../services/jellyser_api.dart';
 import '../services/unwanted_api.dart';
 import '../utils/jellyfin_auth.dart';
 
@@ -39,6 +41,7 @@ class _LibrarySelectorScreenState extends State<LibrarySelectorScreen> {
   bool _isLoadingResume = true;
   bool _isLoadingNextUpItems = true;
   bool _hasUnwantedPlugin = false;
+  JellyserConfig? _jellyser;
 
   @override
   void initState() {
@@ -46,6 +49,7 @@ class _LibrarySelectorScreenState extends State<LibrarySelectorScreen> {
     _loadResumeItems();
     _loadNextUpItems();
     _checkUnwantedPlugin();
+    _checkJellyserPlugin();
     // Snoozing or hiding a series changes "Next up".
     UnwantedApi().changes.addListener(_loadNextUpItems);
   }
@@ -62,6 +66,64 @@ class _LibrarySelectorScreenState extends State<LibrarySelectorScreen> {
       widget.token,
     );
     if (mounted) setState(() => _hasUnwantedPlugin = available);
+  }
+
+  Future<void> _checkJellyserPlugin() async {
+    final config = await JellyserApi().config(widget.baseUrl, widget.token);
+    if (mounted) setState(() => _jellyser = config);
+  }
+
+  /// Looks like one more library, as in the plugin's web client.
+  Widget _buildJellyserCard(JellyserConfig config, double fontSize) {
+    return Material(
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: Ink(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF312E81), Color(0xFF6D28D9), Color(0xFFA21CAF)],
+          ),
+        ),
+        child: InkWell(
+          onTap: () => _push(
+            JellyserScreen(
+              baseUrl: widget.baseUrl,
+              token: widget.token,
+              userId: widget.userId,
+              config: config,
+            ),
+          ),
+          child: Stack(
+            children: [
+              const Center(
+                child: Icon(
+                  Icons.travel_explore,
+                  color: Colors.white,
+                  size: 44,
+                ),
+              ),
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 12,
+                child: Text(
+                  config.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: fontSize,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _refreshSelectorData() async {
@@ -290,6 +352,7 @@ class _LibrarySelectorScreenState extends State<LibrarySelectorScreen> {
           final screenWidth = constraints.maxWidth;
           final horizontalPadding = screenWidth >= 1000 ? 24.0 : 15.0;
           final gridColumns = _getGridColumnCount(screenWidth);
+          final jellyser = _jellyser?.showHomeCard == true ? _jellyser : null;
           final gridAspectRatio = screenWidth >= 1000 ? 1.75 : 1.5;
           final contentMaxWidth = screenWidth >= 1500
               ? 1400.0
@@ -353,8 +416,16 @@ class _LibrarySelectorScreenState extends State<LibrarySelectorScreen> {
                                 crossAxisSpacing: 15,
                                 childAspectRatio: gridAspectRatio,
                               ),
-                          itemCount: widget.libraries.length,
+                          itemCount:
+                              widget.libraries.length +
+                              (jellyser == null ? 0 : 1),
                           itemBuilder: (context, index) {
+                            if (index == widget.libraries.length) {
+                              return _buildJellyserCard(
+                                jellyser!,
+                                screenWidth >= 1000 ? 16 : 14,
+                              );
+                            }
                             final lib = widget.libraries[index];
                             final baseUrl = widget.baseUrl;
                             final imageUrl =

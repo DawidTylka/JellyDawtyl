@@ -1537,6 +1537,186 @@ abstract class AppLocalizations {
   /// In pl, this message translates to:
   /// **'Ogólne'**
   String get general;
+
+  /// No description provided for @jellyserDiscover.
+  ///
+  /// In pl, this message translates to:
+  /// **'Odkrywaj'**
+  String get jellyserDiscover;
+
+  /// No description provided for @jellyserMyRequests.
+  ///
+  /// In pl, this message translates to:
+  /// **'Moje prośby'**
+  String get jellyserMyRequests;
+
+  /// No description provided for @jellyserSearchHint.
+  ///
+  /// In pl, this message translates to:
+  /// **'Szukaj filmów i seriali'**
+  String get jellyserSearchHint;
+
+  /// No description provided for @jellyserSearchMore.
+  ///
+  /// In pl, this message translates to:
+  /// **'Nie ma na serwerze? Poszukaj w {label}'**
+  String jellyserSearchMore(String label);
+
+  /// No description provided for @jellyserRequest.
+  ///
+  /// In pl, this message translates to:
+  /// **'Poproś'**
+  String get jellyserRequest;
+
+  /// No description provided for @jellyserRequestSeasons.
+  ///
+  /// In pl, this message translates to:
+  /// **'Poproś o wybrane sezony ({count})'**
+  String jellyserRequestSeasons(int count);
+
+  /// No description provided for @jellyserRequestSent.
+  ///
+  /// In pl, this message translates to:
+  /// **'Wysłano prośbę: {title}'**
+  String jellyserRequestSent(String title);
+
+  /// No description provided for @jellyserCancelRequest.
+  ///
+  /// In pl, this message translates to:
+  /// **'Wycofaj prośbę'**
+  String get jellyserCancelRequest;
+
+  /// No description provided for @jellyserCancelQuestion.
+  ///
+  /// In pl, this message translates to:
+  /// **'Wycofać prośbę o „{title}”?'**
+  String jellyserCancelQuestion(String title);
+
+  /// No description provided for @jellyserCancelled.
+  ///
+  /// In pl, this message translates to:
+  /// **'Wycofano prośbę: {title}'**
+  String jellyserCancelled(String title);
+
+  /// No description provided for @jellyserOpenInLibrary.
+  ///
+  /// In pl, this message translates to:
+  /// **'Otwórz w bibliotece'**
+  String get jellyserOpenInLibrary;
+
+  /// No description provided for @jellyserNoRequests.
+  ///
+  /// In pl, this message translates to:
+  /// **'Nie masz jeszcze żadnych próśb'**
+  String get jellyserNoRequests;
+
+  /// No description provided for @jellyserSeasons.
+  ///
+  /// In pl, this message translates to:
+  /// **'Sezony'**
+  String get jellyserSeasons;
+
+  /// No description provided for @jellyserSeasonList.
+  ///
+  /// In pl, this message translates to:
+  /// **'Sezony: {seasons}'**
+  String jellyserSeasonList(String seasons);
+
+  /// No description provided for @jellyserStatusRequested.
+  ///
+  /// In pl, this message translates to:
+  /// **'Poproszono'**
+  String get jellyserStatusRequested;
+
+  /// No description provided for @jellyserStatusProcessing.
+  ///
+  /// In pl, this message translates to:
+  /// **'W trakcie'**
+  String get jellyserStatusProcessing;
+
+  /// No description provided for @jellyserStatusPartial.
+  ///
+  /// In pl, this message translates to:
+  /// **'Częściowo dostępne'**
+  String get jellyserStatusPartial;
+
+  /// No description provided for @jellyserStatusAvailable.
+  ///
+  /// In pl, this message translates to:
+  /// **'Dostępne'**
+  String get jellyserStatusAvailable;
+
+  /// No description provided for @jellyserStatusBlocked.
+  ///
+  /// In pl, this message translates to:
+  /// **'Zablokowane'**
+  String get jellyserStatusBlocked;
+
+  /// No description provided for @jellyserStatusPending.
+  ///
+  /// In pl, this message translates to:
+  /// **'Czeka na akceptację'**
+  String get jellyserStatusPending;
+
+  /// No description provided for @jellyserStatusDeclined.
+  ///
+  /// In pl, this message translates to:
+  /// **'Odrzucone'**
+  String get jellyserStatusDeclined;
+
+  /// No description provided for @jellyserStatusFailed.
+  ///
+  /// In pl, this message translates to:
+  /// **'Błąd'**
+  String get jellyserStatusFailed;
+
+  /// No description provided for @jellyserErrorUnreachable.
+  ///
+  /// In pl, this message translates to:
+  /// **'Brak połączenia z Jellyseerr.'**
+  String get jellyserErrorUnreachable;
+
+  /// No description provided for @jellyserErrorAutoLoginOff.
+  ///
+  /// In pl, this message translates to:
+  /// **'Automatyczne logowanie jest wyłączone w ustawieniach wtyczki Jellyser.'**
+  String get jellyserErrorAutoLoginOff;
+
+  /// No description provided for @jellyserErrorQuickConnect.
+  ///
+  /// In pl, this message translates to:
+  /// **'Nie udało się zalogować. Sprawdź, czy Quick Connect jest włączony w Jellyfinie.'**
+  String get jellyserErrorQuickConnect;
+
+  /// No description provided for @jellyserErrorAccess.
+  ///
+  /// In pl, this message translates to:
+  /// **'Jellyseerr nie wpuszcza tego konta. Administrator musi je tam zaimportować.'**
+  String get jellyserErrorAccess;
+
+  /// No description provided for @jellyserErrorNotAllowed.
+  ///
+  /// In pl, this message translates to:
+  /// **'Nie masz uprawnień do tej operacji w Jellyseerr.'**
+  String get jellyserErrorNotAllowed;
+
+  /// No description provided for @jellyserErrorQuota.
+  ///
+  /// In pl, this message translates to:
+  /// **'Wykorzystano limit próśb.'**
+  String get jellyserErrorQuota;
+
+  /// No description provided for @jellyserErrorDuplicate.
+  ///
+  /// In pl, this message translates to:
+  /// **'Ktoś już o to poprosił.'**
+  String get jellyserErrorDuplicate;
+
+  /// No description provided for @jellyserErrorOther.
+  ///
+  /// In pl, this message translates to:
+  /// **'Coś poszło nie tak po stronie Jellyseerr.'**
+  String get jellyserErrorOther;
 }
 
 class _AppLocalizationsDelegate

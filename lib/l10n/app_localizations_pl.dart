@@ -842,4 +842,110 @@ class AppLocalizationsPl extends AppLocalizations {
 
   @override
   String get general => 'Ogólne';
+
+  @override
+  String get jellyserDiscover => 'Odkrywaj';
+
+  @override
+  String get jellyserMyRequests => 'Moje prośby';
+
+  @override
+  String get jellyserSearchHint => 'Szukaj filmów i seriali';
+
+  @override
+  String jellyserSearchMore(String label) {
+    return 'Nie ma na serwerze? Poszukaj w $label';
+  }
+
+  @override
+  String get jellyserRequest => 'Poproś';
+
+  @override
+  String jellyserRequestSeasons(int count) {
+    return 'Poproś o wybrane sezony ($count)';
+  }
+
+  @override
+  String jellyserRequestSent(String title) {
+    return 'Wysłano prośbę: $title';
+  }
+
+  @override
+  String get jellyserCancelRequest => 'Wycofaj prośbę';
+
+  @override
+  String jellyserCancelQuestion(String title) {
+    return 'Wycofać prośbę o „$title”?';
+  }
+
+  @override
+  String jellyserCancelled(String title) {
+    return 'Wycofano prośbę: $title';
+  }
+
+  @override
+  String get jellyserOpenInLibrary => 'Otwórz w bibliotece';
+
+  @override
+  String get jellyserNoRequests => 'Nie masz jeszcze żadnych próśb';
+
+  @override
+  String get jellyserSeasons => 'Sezony';
+
+  @override
+  String jellyserSeasonList(String seasons) {
+    return 'Sezony: $seasons';
+  }
+
+  @override
+  String get jellyserStatusRequested => 'Poproszono';
+
+  @override
+  String get jellyserStatusProcessing => 'W trakcie';
+
+  @override
+  String get jellyserStatusPartial => 'Częściowo dostępne';
+
+  @override
+  String get jellyserStatusAvailable => 'Dostępne';
+
+  @override
+  String get jellyserStatusBlocked => 'Zablokowane';
+
+  @override
+  String get jellyserStatusPending => 'Czeka na akceptację';
+
+  @override
+  String get jellyserStatusDeclined => 'Odrzucone';
+
+  @override
+  String get jellyserStatusFailed => 'Błąd';
+
+  @override
+  String get jellyserErrorUnreachable => 'Brak połączenia z Jellyseerr.';
+
+  @override
+  String get jellyserErrorAutoLoginOff =>
+      'Automatyczne logowanie jest wyłączone w ustawieniach wtyczki Jellyser.';
+
+  @override
+  String get jellyserErrorQuickConnect =>
+      'Nie udało się zalogować. Sprawdź, czy Quick Connect jest włączony w Jellyfinie.';
+
+  @override
+  String get jellyserErrorAccess =>
+      'Jellyseerr nie wpuszcza tego konta. Administrator musi je tam zaimportować.';
+
+  @override
+  String get jellyserErrorNotAllowed =>
+      'Nie masz uprawnień do tej operacji w Jellyseerr.';
+
+  @override
+  String get jellyserErrorQuota => 'Wykorzystano limit próśb.';
+
+  @override
+  String get jellyserErrorDuplicate => 'Ktoś już o to poprosił.';
+
+  @override
+  String get jellyserErrorOther => 'Coś poszło nie tak po stronie Jellyseerr.';
 }

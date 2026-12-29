@@ -835,4 +835,110 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get general => 'General';
+
+  @override
+  String get jellyserDiscover => 'Discover';
+
+  @override
+  String get jellyserMyRequests => 'My requests';
+
+  @override
+  String get jellyserSearchHint => 'Search movies and series';
+
+  @override
+  String jellyserSearchMore(String label) {
+    return 'Not on the server? Search in $label';
+  }
+
+  @override
+  String get jellyserRequest => 'Request';
+
+  @override
+  String jellyserRequestSeasons(int count) {
+    return 'Request selected seasons ($count)';
+  }
+
+  @override
+  String jellyserRequestSent(String title) {
+    return 'Request sent: $title';
+  }
+
+  @override
+  String get jellyserCancelRequest => 'Withdraw request';
+
+  @override
+  String jellyserCancelQuestion(String title) {
+    return 'Withdraw the request for “$title”?';
+  }
+
+  @override
+  String jellyserCancelled(String title) {
+    return 'Request withdrawn: $title';
+  }
+
+  @override
+  String get jellyserOpenInLibrary => 'Open in library';
+
+  @override
+  String get jellyserNoRequests => 'You have no requests yet';
+
+  @override
+  String get jellyserSeasons => 'Seasons';
+
+  @override
+  String jellyserSeasonList(String seasons) {
+    return 'Seasons: $seasons';
+  }
+
+  @override
+  String get jellyserStatusRequested => 'Requested';
+
+  @override
+  String get jellyserStatusProcessing => 'Processing';
+
+  @override
+  String get jellyserStatusPartial => 'Partially available';
+
+  @override
+  String get jellyserStatusAvailable => 'Available';
+
+  @override
+  String get jellyserStatusBlocked => 'Blocked';
+
+  @override
+  String get jellyserStatusPending => 'Waiting for approval';
+
+  @override
+  String get jellyserStatusDeclined => 'Declined';
+
+  @override
+  String get jellyserStatusFailed => 'Failed';
+
+  @override
+  String get jellyserErrorUnreachable => 'Cannot connect to Jellyseerr.';
+
+  @override
+  String get jellyserErrorAutoLoginOff =>
+      'Automatic sign-in is turned off in the Jellyser plugin settings.';
+
+  @override
+  String get jellyserErrorQuickConnect =>
+      'Could not sign in. Check that Quick Connect is enabled in Jellyfin.';
+
+  @override
+  String get jellyserErrorAccess =>
+      'Jellyseerr does not let this account in. The administrator has to import it there.';
+
+  @override
+  String get jellyserErrorNotAllowed =>
+      'You do not have permission for this in Jellyseerr.';
+
+  @override
+  String get jellyserErrorQuota => 'You have reached your request limit.';
+
+  @override
+  String get jellyserErrorDuplicate => 'This has already been requested.';
+
+  @override
+  String get jellyserErrorOther => 'Something went wrong in Jellyseerr.';
 }

@@ -38,3 +38,8 @@ bool belongsToUser(Map<String, dynamic> change, String? userId) {
   final owner = change['userId'];
   return owner == null || owner == userId;
 }
+
+/// Whether an item stopped at [position] counts as watched.
+bool isPlaybackFinished(Duration position, Duration duration) =>
+    duration > Duration.zero &&
+    position.inMilliseconds >= duration.inMilliseconds * 0.95;
